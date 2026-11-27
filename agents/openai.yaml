@@ -1,0 +1,4 @@
+interface:
+  display_name: "서울 아파트 주간 실거래 클리핑"
+  short_description: "서울 25개 구의 매매·전월세 변동을 비교하는 CEO 주간 보고서"
+  default_prompt: "$real-estate-weekly로 지난주 서울 아파트 실거래가 주간 보고서를 만들어줘."
