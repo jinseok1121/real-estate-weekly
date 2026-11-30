@@ -287,27 +287,48 @@ def rate_cell(value):
     css='na' if value is None else 'rise' if value>0 else 'fall' if value<0 else ''
     return f'<td class="{css}">'+fmt(value,True)+(' %' if value is not None else '')+'</td>'
 
-def chart(group):
-    colors={'sale':'#193d63','jeonse':'#087f8c','rent':'#ac792e'}
-    points=[p['index'] for m in group['metrics'].values() for p in m['series'] if p['index'] is not None]
-    if not points: return '<div class="empty-chart">52주 비교 표본 부족</div>'
+CHART_COLORS=('#2563eb','#e11d48','#059669','#9333ea','#ea580c')
+CHART_DASHES=('', '9 4', '3 3', '10 3 2 3', '6 3 2 3 2 3')
+
+def select_price_extremes(a, metric):
+    """Rank current price levels, independently of weekly change-rate rankings."""
+    valid=[dict(code=code,name=g['name'],**g['metrics'][metric]['latest'])
+           for code,g in a['groups'].items()
+           if g['metrics'][metric]['latest']['value'] is not None
+           and g['metrics'][metric]['latest']['value']>0
+           and g['metrics'][metric]['latest']['n']>=a['min_n']]
+    high=sorted(valid,key=lambda r:(-r['value'],r['name']))[:5]
+    high_codes={r['code'] for r in high}
+    low=sorted((r for r in valid if r['code'] not in high_codes),
+               key=lambda r:(r['value'],r['name']))[:5]
+    return dict(high=high,low=low,eligible=len(valid))
+
+def chart(a, metric, selected):
+    series=[(r,a['groups'][r['code']]['metrics'][metric]['series']) for r in selected]
+    points=[p['index'] for _,values in series for p in values if p['index'] is not None]
+    if not points: return '<div class="empty-chart">최신 가격 순위에 포함할 유효 표본 없음</div>'
     low=min(95,min(points)); high=max(105,max(points)); pad=(high-low)*.1; low-=pad; high+=pad
-    x=lambda i:40+i*290/51; y=lambda v:20+(high-v)/(high-low)*115
-    svg=f'<svg viewBox="0 0 350 170" role="img" aria-label="{html.escape(group["name"])} 52주 추이"><title>{html.escape(group["name"])} 지표별 최초 유효 주=100</title>'
+    x=lambda i:45+i*435/51; y=lambda v:20+(high-v)/(high-low)*175
+    svg=f'<svg viewBox="0 0 510 235" role="img" aria-label="{METRICS[metric]} 선택 구 52주 추이"><title>{METRICS[metric]} 가격 순위 선정 구 · 각 구 최초 유효 주=100</title>'
     for v in (low,100,high):
-        svg+=f'<line x1="40" x2="330" y1="{y(v):.2f}" y2="{y(v):.2f}" stroke="#dbe3e9"/><text x="34" y="{y(v)+4:.2f}" text-anchor="end" font-size="10">{v:.0f}</text>'
-    for metric,color in colors.items():
+        svg+=f'<line x1="45" x2="480" y1="{y(v):.2f}" y2="{y(v):.2f}" stroke="#dbe3e9"/><text x="39" y="{y(v)+4:.2f}" text-anchor="end" font-size="11">{v:.0f}</text>'
+    legend=[]
+    for i,(row,values) in enumerate(series):
+        color=CHART_COLORS[i]; dash=CHART_DASHES[i]
+        style=f'fill="none" stroke="{color}" stroke-width="3" stroke-dasharray="{dash}"'
         segment=[]
-        for i,p in enumerate(group['metrics'][metric]['series']):
+        for j,p in enumerate(values):
             if p['index'] is None:
-                if segment: svg+=f'<polyline points="{" ".join(segment)}" fill="none" stroke="{color}" stroke-width="2"/>';segment=[]
+                if segment: svg+=f'<polyline points="{" ".join(segment)}" {style}/>';segment=[]
             else:
-                xx,yy=x(i),y(p['index']); segment.append(f'{xx:.2f},{yy:.2f}')
-                svg+=f'<circle cx="{xx:.2f}" cy="{yy:.2f}" r="1.5" fill="{color}"><title>{METRICS[metric]} {p["end"]}: {p["index"]:.2f}, N={p["n"]}</title></circle>'
-        if segment: svg+=f'<polyline points="{" ".join(segment)}" fill="none" stroke="{color}" stroke-width="2"/>'
-    first=group['metrics']['sale']['series'][0]['end']; last=group['metrics']['sale']['series'][-1]['end']
-    svg+=f'<text x="40" y="159" font-size="10">{first}</text><text x="330" y="159" text-anchor="end" font-size="10">{last}</text></svg>'
-    return svg
+                xx,yy=x(j),y(p['index']); segment.append(f'{xx:.2f},{yy:.2f}')
+                svg+=f'<circle cx="{xx:.2f}" cy="{yy:.2f}" r="2" fill="{color}"><title>{html.escape(row["name"])} {p["end"]}: {p["index"]:.2f}, N={p["n"]}</title></circle>'
+        if segment: svg+=f'<polyline points="{" ".join(segment)}" {style}/>'
+        swatch=f'<svg viewBox="0 0 28 8" aria-hidden="true"><line x1="0" y1="4" x2="28" y2="4" {style}/></svg>'
+        legend.append(f'<li>{swatch}<span><b>{html.escape(row["name"])}</b> · {fmt(row["value"])} · N={row["n"]:,}</span></li>')
+    first=series[0][1][0]['end']; last=series[0][1][-1]['end']
+    svg+=f'<text x="45" y="222" font-size="11">{first}</text><text x="480" y="222" text-anchor="end" font-size="11">{last}</text></svg>'
+    return svg+'<ul class="chart-legend">'+''.join(legend)+'</ul>'
 
 def render(a, notes, approved=False, review_info=None):
     extracted_label=datetime.fromisoformat(a['extracted_at']).astimezone(KST).strftime('%Y.%m.%d %H:%M KST')
@@ -319,8 +340,16 @@ def render(a, notes, approved=False, review_info=None):
             value=group['metrics'][metric]; current=value['latest']
             rows+='<tr><th scope="row">'+group['name']+'</th>'+''.join(rate_cell(m['rate']) for m in value['monthly'])+rate_cell(current['rate'])+f'<td>{current["n"]:,}</td><td>{current["week_n"]:,}</td></tr>'
         blocks.append(f'<section class="market" id="{metric}"><h2>{label} 구별 비교</h2><p class="unit">월간: ㎡당 중앙값 전월비 / 주간: 4주 이동 중앙값 전주비 / N: 계약 건수</p><table id="{metric}-main"><thead><tr><th>자치구</th>{headers}<th>최근 주간</th><th>4주 N</th><th>해당 주 N</th></tr></thead><tbody>{rows}</tbody></table>{summaries(notes["tables"][metric+"-main"])}</section>')
-    graphs='<section id="charts"><h2>서울 25개 구의 52주 추이</h2><p class="unit">각 지표의 최초 유효 주=100. 구별 세로축이 다름. 결측은 선을 끊음. 공식 가격지수가 아닌 표본 중앙값 참고값.</p><div class="legend"><span class="sale">매매</span><span class="jeonse">전세</span><span class="rent">월세(연 4% 환산)</span></div><div class="small-multiples">'
-    graphs+=''.join('<article class="small-chart"><h3>'+g['name']+'</h3>'+chart(g)+'</article>' for g in a['groups'].values())+'</div></section>'
+    graphs='<section id="charts"><h2>가격 상위·하위 5개 구의 52주 추이</h2><p class="unit">지표별 최신 4주 ㎡당 중앙값으로 선정하며 주간 상승률 순위와 다름. 그래프는 각 구 최초 유효 주=100으로 환산한 변화 추이이며 가격 수준 자체가 아님. 패널별 세로축이 다르며 결측은 선을 끊음. 공식 가격지수가 아닌 표본 통계.</p>'
+    for metric,label in METRICS.items():
+        selected=select_price_extremes(a,metric)
+        unit='만원/㎡/월 · 보증금 연 4% 환산' if metric=='rent' else '만원/㎡'
+        graphs+=f'<div class="price-market"><h3>{label}</h3><p class="unit">선정 가능한 구 {selected["eligible"]}개 · 최신 4주 N≥{a["min_n"]} · 범례 숫자는 최신 가격({unit})과 표본 N. 유효 구가 10개 미만이면 상위 구를 먼저 선정하고 하위 구와 중복하지 않음.</p><div class="price-pair">'
+        for side,word in [('high','상위'),('low','하위')]:
+            rows=selected[side]
+            graphs+=f'<article class="small-chart" data-metric="{metric}" data-price-side="{side}"><h4>가격 {word} {len(rows)}개 구</h4>'+chart(a,metric,rows)+'</article>'
+        graphs+='</div></div>'
+    graphs+='</section>'
     ranks='<section id="ranks"><h2>주간 상승·하락 상위 구</h2><p class="unit">표본 조건을 충족한 양수·음수만 각각 정렬. 지표별 순위이며 매매와 임대차를 합산하지 않음.</p>'
     for metric,label in METRICS.items():
         ranks+='<div class="rank-market"><h3>'+label+'</h3><div class="rank-pair">'
